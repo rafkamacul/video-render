@@ -7,6 +7,13 @@ on:
         description: "Project folder under projects/ to render"
         required: true
         type: string
+  push:
+    branches: [main]
+    paths:
+      - "projects/**"
+
+permissions:
+  contents: write
 
 jobs:
   render:
@@ -25,33 +32,42 @@ jobs:
           python-version: "3.12"
 
       - name: Install Python dependencies
-        run: |
-          python -m pip install --quiet --upgrade pip
-          if [ -f "projects/${{ inputs.project }}/requirements.txt" ]; then
-            pip install --quiet -r "projects/${{ inputs.project }}/requirements.txt"
-          else
-            pip install --quiet pillow
-          fi
+        run: python -m pip install --quiet --upgrade pip pillow
 
-      - name: Decode binary inputs
-        working-directory: projects/${{ inputs.project }}
+      - name: Render project(s)
+        env:
+          PROJECT: ${{ inputs.project }}
         run: |
-          for f in *.b64; do
-            [ -e "$f" ] || continue
-            base64 -d "$f" > "${f%.b64}"
-            echo "decoded $f"
+          if [ -n "$PROJECT" ]; then
+            projects="$PROJECT"
+          else
+            projects=$(ls projects)
+          fi
+          for p in $projects; do
+            echo "=== Rendering $p ==="
+            cd "$GITHUB_WORKSPACE/projects/$p"
+            for f in *.b64; do
+              [ -e "$f" ] || continue
+              base64 -d "$f" > "${f%.b64}"
+            done
+            if [ -f requirements.txt ]; then pip install --quiet -r requirements.txt; fi
+            time python render.py
+            cd "$GITHUB_WORKSPACE"
           done
 
-      - name: Render
-        working-directory: projects/${{ inputs.project }}
-        run: |
-          echo "Rendering project: ${{ inputs.project }}"
-          time python render.py
-
-      - name: Upload rendered video
+      - name: Upload rendered video artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rendered-${{ inputs.project }}
-          path: projects/${{ inputs.project }}/output/*.mp4
+          name: rendered-videos
+          path: projects/*/output/*.mp4
           if-no-files-found: error
           retention-days: 7
+
+      - name: Publish rendered video as release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="render-${{ github.run_id }}"
+          gh release create "$tag" projects/*/output/*.mp4 \
+            --title "Rendered videos $tag" \
+            --notes "Automated render from GitHub Actions run ${{ github.run_id }}"
